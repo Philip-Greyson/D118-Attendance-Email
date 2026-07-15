@@ -1,4 +1,4 @@
-"""Script to send emails to guardians when students reach certain unexcused absence or mental health thresholds.
+"""Script to send emails to guardians when students reach certain unexcused absence thresholds.
 
 https://github.com/Philip-Greyson/D118-Attendance-Email
 
@@ -35,11 +35,11 @@ d118_client_secret = os.environ.get("POWERSCHOOL_API_SECRET")
 # Google API Scopes that will be used. If modifying these scopes, delete the file token.json.
 SCOPES = ['https://www.googleapis.com/auth/gmail.compose']
 
-ATTENDANCE_CODE = 'UN'
+ATTENDANCE_CODE = 'UA'
 SCHOOL_IDS = [5]  # the IDs of the schools it will run at
 NOTIFY_THRESHOLDS = [3,5,7]  # number of absences it will notify at
 
-TEST_RUN = True
+TEST_RUN = False
 TEST_EMAIL = ''
 
 def ps_update_custom_field(table: str, field: str, dcid: int, value: any) -> str:
@@ -145,8 +145,8 @@ if __name__ == '__main__':
                         print(f'ERROR while trying to find termyear for todays date of {today}: {er}')
                         print(f'ERROR while trying to find termyear for todays date of {today}: {er}', file=log)
                     if not termYear:  # if we could not find a term year that contained todays date
-                        print('WARN: Could not find a matching term year for todays date to get attendance from, ending mental health notification execution')
-                        print('WARN: Could not find a matching term year for todays date to get attendance from, ending mental health notification execution', file=log)
+                        print('WARN: Could not find a matching term year for todays date to get attendance from, ending chronic absence notification execution')
+                        print('WARN: Could not find a matching term year for todays date to get attendance from, ending chronic absence notification execution', file=log)
                         sys.exit()  # end the script
 
                     # get a map of school code to attendance codes from the attendance_code table
