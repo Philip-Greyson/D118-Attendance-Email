@@ -29,8 +29,9 @@ DB_PW = os.environ.get('POWERSCHOOL_DB_PASSWORD')  # the password for the databa
 DB_CS = os.environ.get('POWERSCHOOL_PROD_DB')  # the IP address, port, and database name to connect to
 print(f'DBUG: Database Username: {DB_UN} |Password: {DB_PW} |Server: {DB_CS}')  # debug so we can see where oracle is trying to connect to/with
 
-d118_client_id = os.environ.get("POWERSCHOOL_API_ID")
-d118_client_secret = os.environ.get("POWERSCHOOL_API_SECRET")
+D118_API_ID = os.environ.get("POWERSCHOOL_API_ID_2")
+D118_API_SECRET = os.environ.get("POWERSCHOOL_API_SECRET_2")
+API_URL = os.environ.get("POWERSCHOOL_PROD_URL")
 
 # Google API Scopes that will be used. If modifying these scopes, delete the file token.json.
 SCOPES = ['https://www.googleapis.com/auth/gmail.compose']
@@ -39,14 +40,18 @@ ATTENDANCE_CODE = 'UA'
 SCHOOL_IDS = [5]  # the IDs of the schools it will run at
 NOTIFY_THRESHOLDS = [3,5,7]  # number of absences it will notify at
 
-TEST_RUN = False
-TEST_EMAIL = ''
+EMAIL_GROUP_SUFFIX = '-attendance-notifications@d118.org'  # a suffix to be appended to the school abbreviations and will make up the group email
+
+DRY_RUN = True  # flag for shifting to dry run mode where no emails are sent and no custom fields are updated
+TEST_RUN = True  # flag for shifting to testing mode where all emails are sent to specific test email, and custom fields are not updated
+TEST_EMAIL = ''  # the email that will be used as the To address for testing mode
+TEST_EMAIL_CC = ''  # the email that will be used as the CC address for testing mode
 
 def ps_update_custom_field(table: str, field: str, dcid: int, value: any) -> str:
     """Function to do the update of a custom field in a student extension table, so that the large json does not need to be used every time an update is needed elsewhere."""
     # print(f'DBUG: table {table}, field {field}, student DCID {dcid}, value {value}')
     try:
-        ps = acme_powerschool.api('d118-powerschool.info', client_id=d118_client_id, client_secret=d118_client_secret)  # create ps object via the API to do requests on
+        ps = acme_powerschool.api(API_URL, client_id=D118_API_ID, client_secret=D118_API_SECRET)  # create ps object via the API to do requests on
         data = {
             'students' : {
                 'student': [{
@@ -163,8 +168,10 @@ if __name__ == '__main__':
                         sys.exit()  # end the script
 
                     # get all the active students in the building
-                    cur.execute('SELECT stu.student_number, stu.id, stu.dcid, stu.first_name, stu.last_name, absent.auto_unex_notified_1, absent.auto_unex_notified_2, absent.auto_unex_notified_3, ext.hls_requestedlang \
-                                FROM students stu LEFT JOIN u_chronicabsenteeism absent on stu.dcid = absent.studentsdcid LEFT JOIN u_def_ext_students0 ext ON stu.dcid = ext.studentsdcid \
+                    cur.execute('SELECT stu.student_number, stu.id, stu.dcid, stu.first_name, stu.last_name, absent.auto_unex_notified_1, absent.auto_unex_notified_2, absent.auto_unex_notified_3, \
+                                ext.hls_requestedlang, schools.abbreviation \
+                                FROM students stu LEFT JOIN u_chronicabsenteeism absent on stu.dcid = absent.studentsdcid \
+                                LEFT JOIN u_def_ext_students0 ext ON stu.dcid = ext.studentsdcid LEFT JOIN schools ON stu.schoolid = schools.school_number \
                                 WHERE stu.enroll_status = 0 AND stu.schoolid = :school', school=schoolid)
                     students = cur.fetchall()
                     for student in students:  # start going through students one at a time
@@ -178,6 +185,7 @@ if __name__ == '__main__':
                             secondNotification = True if student[6] == 1 else False
                             thirdNotification = True if student[7] == 1 else False
                             requestedLanguage = str(student[8])
+                            schoolAbbrev = str(student[9])
                             # would need to add more custom fields for notifications if there were more than 3 thresholds
                             try:
                                 # do the query of attendance table for the unexcused day code
@@ -185,8 +193,8 @@ if __name__ == '__main__':
                                 entries = cur.fetchall()
                                 if len(entries) > 0:
                                     try:
-                                        print(f'DBUG: Student {stuNum} - {firstName} {lastName} has {len(entries)} unexcused absence(s) in year code {termYear}')
-                                        print(f'DBUG: Student {stuNum} - {firstName} {lastName} has {len(entries)} unexcused absence(s) in year code {termYear}', file=log)
+                                        print(f'DBUG: Student {stuNum} - {firstName} {lastName} has {len(entries)} unexcused absence(s) at {schoolAbbrev} in year code {termYear}')
+                                        print(f'DBUG: Student {stuNum} - {firstName} {lastName} has {len(entries)} unexcused absence(s) at {schoolAbbrev} in year code {termYear}', file=log)
                                         for entry in entries:
                                             print(f'DBUG: {stuNum} had an unexcused absence at building {entry[1]} on {entry[3].strftime("%m/%d/%y")}')
                                             print(f'DBUG: {stuNum} had an unexcused absence at building {entry[1]} on {entry[3].strftime("%m/%d/%y")}', file=log)
@@ -197,15 +205,13 @@ if __name__ == '__main__':
                                                 for contact in contactsToEmail:
                                                     try:
                                                         contactFirstLast = f'{contact[0]} {contact[1]}'  # get their name in one string
-                                                        toEmail = str(contact[2])
+                                                        toEmail = str(contact[2]) if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
                                                         print(f'INFO: {stuNum} has reached the last threshold of {NOTIFY_THRESHOLDS[2]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}')
                                                         print(f'INFO: {stuNum} has reached the last threshold of {NOTIFY_THRESHOLDS[2]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}', file=log)
                                                         mime_message = EmailMessage()  # create an email message object
                                                         # define headers
-                                                        if TEST_RUN:
-                                                            mime_message['To'] = TEST_EMAIL
-                                                        else:
-                                                            mime_message['To'] = toEmail
+                                                        mime_message['To'] = toEmail if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
+                                                        mime_message['Cc'] = schoolAbbrev + EMAIL_GROUP_SUFFIX if not TEST_RUN else TEST_EMAIL_CC  # if its a test run, override the email to the test email
                                                         if requestedLanguage == 'Spanish':
                                                             mime_message['Subject'] = 'Importante: Preocupación por la Asistencia de su Estudiante'  # subject line of the email
                                                             mime_message.set_content(f'Estimado/a {contactFirstLast}:\nLe escribimos para expresar nuestra preocupación con respecto a la asistencia de su estudiante. Hasta la fecha, su estudiante tiene {len(entries)} ausencias sin justificación, lo que está afectando su capacidad para mantenerse al día con las tareas y conservar su progreso académico.\n\nLa Junta de Educación del Estado de Illinois (ISBE, por sus siglas en inglés) advierte que el ausentismo crónico—faltar el 10% o más de los días escolares—incrementa drásticamente el riesgo de fracaso académico y reduce la probabilidad de graduarse a tiempo. Con siete ausencias sin justificación, su estudiante corre el riesgo de alcanzar este umbral preocupante.\n\nLa asistencia regular es fundamental para que su estudiante reciba la instrucción y el apoyo esenciales. Continuar con este nivel de ausencias coloca a su estudiante en un riesgo significativo de quedarse atrasado, lo que puede tener consecuencias a largo plazo.\n\nLe instamos a que atienda este problema de asistencia de inmediato. Por favor, comuníquese con nosotros si existe alguna barrera que impida que su estudiante asista a la escuela para que podamos trabajar juntos en encontrar soluciones.\n\nGracias por su inmediata atención y cooperación.')
@@ -214,10 +220,14 @@ if __name__ == '__main__':
                                                             mime_message.set_content(f'Dear {contactFirstLast},\nWe are writing to express concern regarding your student\'s attendance. To date, your student has {len(entries)} unexcused absences, which is impacting their ability to keep up with coursework and maintain academic progress.\n\nThe Illinois State Board of Education (ISBE) warns that chronic absenteeism—missing 10% or more of school days—dramatically increases the risk of academic failure and decreases the likelihood of on-time graduation. At seven unexcused absences, your student is in danger of reaching this concerning threshold.\n\nRegular attendance is critical to ensure your student receives essential instruction and support. Continued absences at this level put your student at significant risk of falling behind, which can have long-term consequences.\n\nWe urge you to address this attendance issue immediately. Please contact the administration if there are any barriers preventing your student from attending school so we can work together to find solutions.\n\nThank you for your immediate attention and cooperation.')
                                                         encoded_message = base64.urlsafe_b64encode(mime_message.as_bytes()).decode()
                                                         create_message = {'raw': encoded_message}
-                                                        send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
-                                                        if not TEST_RUN:
+                                                        if not DRY_RUN:
+                                                            send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
+                                                        else:
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences')
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences', file=log)
+                                                        if not TEST_RUN and not DRY_RUN:
                                                             ps_update_custom_field('u_chronicabsenteeism', 'auto_unex_notified_3', stuDCID, True)
                                                     except HttpError as er:   # catch Google API http errors, get the specific message and reason from them for better logging
                                                         status = er.status_code
@@ -235,14 +245,12 @@ if __name__ == '__main__':
                                                 for contact in contactsToEmail:
                                                     try:
                                                         contactFirstLast = f'{contact[0]} {contact[1]}'  # get their name in one string
-                                                        toEmail = str(contact[2])
+                                                        toEmail = str(contact[2]) if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
                                                         print(f'INFO: {stuNum} has reached the second threshold of {NOTIFY_THRESHOLDS[1]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}')
                                                         print(f'INFO: {stuNum} has reached the second threshold of {NOTIFY_THRESHOLDS[1]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}', file=log)
                                                         mime_message = EmailMessage()  # create an email message object
-                                                        if TEST_RUN:
-                                                            mime_message['To'] = TEST_EMAIL
-                                                        else:
-                                                            mime_message['To'] = toEmail
+                                                        mime_message['To'] = toEmail if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
+                                                        mime_message['Cc'] = schoolAbbrev + EMAIL_GROUP_SUFFIX if not TEST_RUN else TEST_EMAIL_CC  # if its a test run, override the email to the test email
                                                         if requestedLanguage == 'Spanish':
                                                             mime_message['Subject'] = 'Importante: Preocupación por la Asistencia de su Estudiante'  # subject line of the email
                                                             mime_message.set_content(f'Estimado/a {contactFirstLast}:\nNos comunicamos con usted para informarle que su estudiante ha acumulado {len(entries)} ausencias sin justificación. La asistencia regular es esencial para el éxito académico y las oportunidades futuras de su estudiante.\n\nSegún la Junta de Educación del Estado de Illinois (ISBE, por sus siglas en inglés), faltar tan solo el 10% del año escolar—aproximadamente 18 días—pone a los estudiantes en un riesgo serio de quedarse atrasado académicamente y reduce sus posibilidades de graduarse a tiempo. Con cinco ausencias sin justificación, su estudiante ya presenta señales tempranas de problemas de asistencia que pueden afectar su progreso.\n\nCada día escolar ofrece instrucción y oportunidades de interacción social que no se pueden recuperar completamente. Le instamos encarecidamente a que trabaje con su estudiante para mejorar su asistencia de inmediato. Si existen obstáculos que impidan que su estudiante asista regularmente a la escuela, comuníquese con nosotros lo antes posible para que podamos brindarle apoyo.\n\nGracias por su pronta atención a este asunto tan importante.')
@@ -251,10 +259,14 @@ if __name__ == '__main__':
                                                             mime_message.set_content(f'Dear {contactFirstLast},\nWe are reaching out to inform you that your student has accumulated {len(entries)} unexcused absences. Regular attendance is essential for your student\'s academic success and future opportunities.\n\nAccording to the Illinois State Board of Education (ISBE), missing just 10% of the school year—approximately 18 days—puts students at serious risk of falling behind academically and reduces their chances of graduating on time. At five unexcused absences, your student is already showing early signs of attendance concerns that can impact their progress.\n\nEvery school day provides critical instruction and social interaction that cannot be fully recovered. We strongly urge you to work with your student to improve attendance immediately. If there are any obstacles preventing your student from attending school regularly, please contact the administration as soon as possible so we can provide support.\n\nThank you for your prompt attention to this important matter.')
                                                         encoded_message = base64.urlsafe_b64encode(mime_message.as_bytes()).decode()
                                                         create_message = {'raw': encoded_message}
-                                                        send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
-                                                        if not TEST_RUN:
+                                                        if not DRY_RUN:
+                                                            send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
+                                                        else:
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences')
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences', file=log)
+                                                        if not TEST_RUN and not DRY_RUN:
                                                             ps_update_custom_field('u_chronicabsenteeism', 'auto_unex_notified_2', stuDCID, True)
                                                     except HttpError as er:   # catch Google API http errors, get the specific message and reason from them for better logging
                                                         status = er.status_code
@@ -272,14 +284,12 @@ if __name__ == '__main__':
                                                 for contact in contactsToEmail:
                                                     try:
                                                         contactFirstLast = f'{contact[0]} {contact[1]}'  # get their name in one string
-                                                        toEmail = str(contact[2])
+                                                        toEmail = str(contact[2]) if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
                                                         print(f'INFO: {stuNum} has reached the first threshold of {NOTIFY_THRESHOLDS[0]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}')
                                                         print(f'INFO: {stuNum} has reached the first threshold of {NOTIFY_THRESHOLDS[0]} with {len(entries)} absences, sending email to contact {contactFirstLast} at {toEmail}, requested language is {requestedLanguage}', file=log)
                                                         mime_message = EmailMessage()  # create an email message object
-                                                        if TEST_RUN:
-                                                            mime_message['To'] = TEST_EMAIL
-                                                        else:
-                                                            mime_message['To'] = toEmail
+                                                        mime_message['To'] = toEmail if not TEST_RUN else TEST_EMAIL  # if its a test run, override the email to the test email
+                                                        mime_message['Cc'] = schoolAbbrev + EMAIL_GROUP_SUFFIX if not TEST_RUN else TEST_EMAIL_CC  # if its a test run, override the email to the test email
                                                         if requestedLanguage == 'Spanish':
                                                             mime_message['Subject'] = 'Importante: Preocupación por la Asistencia de su Estudiante'  # subject line of the email
                                                             mime_message.set_content(f'Estimado/a {contactFirstLast}:\nLe escribimos para informarle que su estudiante ha estado ausente sin justificación durante {len(entries)} días de clases. La asistencia diaria y constante es fundamental para el éxito académico, especialmente a nivel de escuela secundaria. Según la Junta de Educación del Estado de Illinois (ISBE, por sus siglas en inglés), los estudiantes que asisten regularmente a la escuela tienen más probabilidades de graduarse a tiempo y obtener un mejor rendimiento académico.\n\nLos datos de la ISBE muestran que los estudiantes que faltan el 10% o más de los días escolares (aproximadamente 18 días en un año escolar) tienen un riesgo significativamente mayor de quedarse atrasado en sus estudios. Cada día cuenta, y asistir a la escuela todos los días ayuda a desarrollar habilidades esenciales, mantener la participación en clase y garantizar que su estudiante se mantenga encaminado.\n\nPor favor, motive a su estudiante a asistir a la escuela todos los días para apoyar su progreso educativo. Si existe alguna preocupación o desafío que esté afectando la asistencia, no dude en comunicarse con nosotros para que podamos ayudarle.\n\nGracias por su atención a este asunto tan importante.')
@@ -288,10 +298,14 @@ if __name__ == '__main__':
                                                             mime_message.set_content(f'Dear {contactFirstLast},\nWe are writing to inform you that your student has been unexcused for {len(entries)} days of school. Consistent daily attendance is critical to academic success, especially at the high school level. According to the Illinois State Board of Education (ISBE), students who attend school regularly are more likely to graduate on time and perform better academically.\n\nISBE data shows that students who miss 10% or more of school (about 18 days in a school year) are at a significantly higher risk of falling behind in their studies. Every day counts, and attending school daily helps build essential skills, maintain classroom engagement, and ensure your student stays on track.\n\nPlease encourage your student to attend school every day to support their educational progress. If there are any concerns or challenges affecting attendance, do not hesitate to reach out to the administration so we can assist.\n\nThank you for your attention to this important matter.')
                                                         encoded_message = base64.urlsafe_b64encode(mime_message.as_bytes()).decode()
                                                         create_message = {'raw': encoded_message}
-                                                        send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
-                                                        print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
-                                                        if not TEST_RUN:
+                                                        if not DRY_RUN:
+                                                            send_message = (service.users().messages().send(userId="me", body=create_message).execute())  # send the email
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}')  # print out resulting message Id
+                                                            print(f'DBUG: Email sent, message ID: {send_message["id"]}', file=log)
+                                                        else:
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences')
+                                                            print(f'WARN: Dry run mode is enabled, email would have been sent to {toEmail} about student {stuNum} past 2nd threshold with {len(entries)} absences', file=log)
+                                                        if not TEST_RUN and not DRY_RUN:
                                                             ps_update_custom_field('u_chronicabsenteeism', 'auto_unex_notified_1', stuDCID, True)
                                                     except HttpError as er:   # catch Google API http errors, get the specific message and reason from them for better logging
                                                         status = er.status_code
